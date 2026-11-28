@@ -2,10 +2,12 @@
 
 // Bounded, verified patch application. Every field of a patch is untrusted.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <ostream>
+#include <sstream>
 #include <vector>
 
 #include "xPatch/LiteralCodec.hpp"
@@ -15,15 +17,26 @@ namespace xpatch {
 
 class PatchApplier {
  public:
-  static void Apply(Bytes oldData, Bytes patch, std::ostream& out) {
+  struct ApplyOptions {
+    bool verifyOldHash = true;
+    bool verifyNewHash = true;
+    bool fuzzy = false;
+    std::ostream* undoOut = nullptr;
+  };
+
+  static void Apply(Bytes oldData, Bytes patch, std::ostream& out, const ApplyOptions& options = {}) {
     Reader reader(patch);
     const PatchHeader header = ReadHeader(reader);
 
     Hasher64 oldHash;
     oldHash.Update(oldData);
-    if (oldHash.Final() != header.oldHash)
+    const uint64_t oldHashValue = oldHash.Final();
+    if (options.verifyOldHash && !options.fuzzy && oldHashValue != header.oldHash)
       throw PatchError("old file checksum mismatch: this patch is for a different version");
 
+    std::ostringstream undoOps(std::ios::binary);
+    std::vector<uint64_t> undoSource;
+    if (options.undoOut != nullptr) undoSource.assign(oldData.size(), std::numeric_limits<uint64_t>::max());
     Hasher64 newHash;
     uint64_t produced = 0;
 
@@ -37,6 +50,28 @@ class PatchApplier {
         if (offset > oldData.size() || length > oldData.size() - offset)
           throw PatchError("copy instruction out of bounds");
         RequireRoom(length, header.newSize, produced);
+        if (options.undoOut != nullptr) RecordUndo(undoSource, offset, produced, length);
+        Write(out, oldData.subspan(static_cast<size_t>(offset), static_cast<size_t>(length)), newHash);
+        produced += length;
+
+      } else if (code == static_cast<uint8_t>(OpCode::CopyAnchored)) {
+        const uint64_t anchorLength = reader.VarInt();
+        RequireSize(anchorLength);
+        const Bytes anchor = reader.Take(static_cast<size_t>(anchorLength));
+        const uint64_t declaredOffset = reader.VarInt();
+        const uint64_t length = reader.VarInt();
+        uint64_t offset = declaredOffset;
+        if (options.fuzzy) {
+          offset = FindAnchor(oldData, anchor);
+        } else if (declaredOffset > oldData.size() || anchor.size() > oldData.size() - declaredOffset ||
+                   !std::equal(anchor.begin(), anchor.end(),
+                               oldData.begin() + static_cast<std::ptrdiff_t>(declaredOffset))) {
+          throw PatchError("copy anchor mismatch: old file is not the expected build");
+        }
+        if (offset > oldData.size() || length > oldData.size() - offset)
+          throw PatchError("anchored copy instruction out of bounds");
+        RequireRoom(length, header.newSize, produced);
+        if (options.undoOut != nullptr) RecordUndo(undoSource, offset, produced, length);
         Write(out, oldData.subspan(static_cast<size_t>(offset), static_cast<size_t>(length)), newHash);
         produced += length;
 
@@ -63,11 +98,69 @@ class PatchApplier {
     }
 
     if (produced != header.newSize) throw PatchError("patch output size mismatch");
-    if (newHash.Final() != header.newHash) throw PatchError("patched output checksum mismatch");
+    if (options.verifyNewHash && newHash.Final() != header.newHash)
+      throw PatchError("patched output checksum mismatch");
     if (reader.Remaining() != 0) throw PatchError("trailing data after patch");
+
+    if (options.undoOut != nullptr) {
+      size_t position = 0;
+      while (position < oldData.size()) {
+        size_t end = position + 1;
+        if (undoSource[position] == std::numeric_limits<uint64_t>::max()) {
+          while (end < oldData.size() && undoSource[end] == std::numeric_limits<uint64_t>::max()) ++end;
+          WriteUndoInsert(undoOps, oldData.subspan(position, end - position));
+        } else {
+          const uint64_t source = undoSource[position];
+          while (end < oldData.size() && undoSource[end] == source + (end - position)) ++end;
+          WriteUndoCopy(undoOps, source, end - position);
+        }
+        position = end;
+      }
+      PatchHeader undo;
+      undo.oldSize = header.newSize;
+      undo.newSize = oldData.size();
+      undo.oldHash = newHash.Final();
+      undo.newHash = oldHashValue;
+      WriteHeader(*options.undoOut, undo);
+      const std::string ops = undoOps.str();
+      options.undoOut->write(ops.data(), static_cast<std::streamsize>(ops.size()));
+      options.undoOut->put(static_cast<char>(OpCode::End));
+      if (!*options.undoOut) throw PatchError("failed to write undo patch");
+    }
   }
 
  private:
+  static void RecordUndo(std::vector<uint64_t>& source, uint64_t oldOffset, uint64_t newOffset, uint64_t length) {
+    for (uint64_t i = 0; i < length; ++i) source[static_cast<size_t>(oldOffset + i)] = newOffset + i;
+  }
+
+  static void WriteUndoInsert(std::ostream& out, Bytes data) {
+    if (data.empty()) return;
+    out.put(static_cast<char>(OpCode::InsertRaw));
+    WriteVarInt(out, data.size());
+    out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+  }
+
+  static void WriteUndoCopy(std::ostream& out, uint64_t offset, uint64_t length) {
+    out.put(static_cast<char>(OpCode::Copy));
+    WriteVarInt(out, offset);
+    WriteVarInt(out, length);
+  }
+
+  static uint64_t FindAnchor(Bytes oldData, Bytes anchor) {
+    if (anchor.empty() || anchor.size() > oldData.size()) throw PatchError("copy anchor not found");
+    uint64_t found = 0;
+    int matches = 0;
+    for (size_t i = 0; i + anchor.size() <= oldData.size(); ++i) {
+      if (std::equal(anchor.begin(), anchor.end(), oldData.begin() + static_cast<std::ptrdiff_t>(i))) {
+        found = i;
+        if (++matches > 1) throw PatchError("copy anchor is ambiguous in the old file");
+      }
+    }
+    if (matches == 0) throw PatchError("copy anchor not found in the old file");
+    return found;
+  }
+
   static void RequireSize(uint64_t value) {
     if (value > static_cast<uint64_t>(std::numeric_limits<size_t>::max()))
       throw PatchError("patch field too large for this platform");

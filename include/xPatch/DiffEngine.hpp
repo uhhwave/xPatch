@@ -56,6 +56,8 @@ class DiffEngine {
     size_t maxIndexEntries = 4'000'000;
     size_t indexStride = 8;
     size_t minCompressSize = 256;
+    bool anchored = false;
+    size_t anchorSize = kAnchorSize;
   };
 
   explicit DiffEngine(Bytes oldData, Options options = {}) : old_(oldData), options_(options) {
@@ -68,8 +70,11 @@ class DiffEngine {
     header.newSize = newData.size();
     header.oldHash = Hash64(old_);
     header.newHash = Hash64(newData);
-    WriteHeader(out, header);
+    CreatePatch(newData, out, header);
+  }
 
+  void CreatePatch(Bytes newData, std::ostream& out, const PatchHeader& header) const {
+    WriteHeader(out, header);
     for (const Op& op : MakeOps(newData)) WriteOp(out, op);
     out.put(static_cast<char>(OpCode::End));
   }
@@ -80,6 +85,7 @@ class DiffEngine {
     uint64_t offset = 0;
     uint64_t length = 0;
     Bytes data;
+    Bytes anchor;
     std::vector<uint8_t> compressed;
   };
 
@@ -133,15 +139,18 @@ class DiffEngine {
     return best;
   }
 
-  static void AddCopy(std::vector<Op>& ops, size_t oldOffset, size_t length) {
-    if (!ops.empty() && ops.back().code == OpCode::Copy &&
-        ops.back().offset + ops.back().length == oldOffset) {
+  void AddCopy(std::vector<Op>& ops, size_t oldOffset, size_t length) const {
+    const bool anchored = options_.anchored && options_.anchorSize > 0 &&
+                          oldOffset <= old_.size() && options_.anchorSize <= old_.size() - oldOffset;
+    const OpCode code = anchored ? OpCode::CopyAnchored : OpCode::Copy;
+    if (!ops.empty() && ops.back().code == code && ops.back().offset + ops.back().length == oldOffset) {
       ops.back().length += length;
     } else {
       Op op;
-      op.code = OpCode::Copy;
+      op.code = code;
       op.offset = oldOffset;
       op.length = length;
+      if (anchored) op.anchor = old_.subspan(oldOffset, options_.anchorSize);
       ops.push_back(op);
     }
   }
@@ -203,6 +212,13 @@ class DiffEngine {
     out.put(static_cast<char>(op.code));
     switch (op.code) {
       case OpCode::Copy:
+        WriteVarInt(out, op.offset);
+        WriteVarInt(out, op.length);
+        break;
+      case OpCode::CopyAnchored:
+        WriteVarInt(out, op.anchor.size());
+        if (!op.anchor.empty())
+          out.write(reinterpret_cast<const char*>(op.anchor.data()), static_cast<std::streamsize>(op.anchor.size()));
         WriteVarInt(out, op.offset);
         WriteVarInt(out, op.length);
         break;

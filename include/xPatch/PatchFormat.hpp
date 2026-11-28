@@ -26,12 +26,15 @@ inline constexpr uint16_t kVersion = 2;
 inline constexpr size_t kHeaderSize = 40;
 inline constexpr uint32_t kWindow = 64;
 inline constexpr uint32_t kMinMatch = 64;
+inline constexpr uint8_t kFlagReloc = 0x01;  // code displacements folded into absolute targets
+inline constexpr size_t kAnchorSize = 16;
 
 enum class OpCode : uint8_t {
   End = 0x00,
   Copy = 0x01,
   InsertRaw = 0x02,
   InsertCompressed = 0x03,
+  CopyAnchored = 0x04,
 };
 
 struct PatchError : std::runtime_error {
@@ -170,8 +173,9 @@ inline PatchHeader ReadHeader(Reader& reader) {
   if (!std::equal(kMagic.begin(), kMagic.end(), b.begin())) throw PatchError("bad patch magic (not an xPatch v2 file)");
   uint16_t version = LoadU16(b.data() + 4);
   if (version != kVersion) throw PatchError("unsupported patch version");
-  if (b[6] != 0 || b[7] != 0) throw PatchError("unsupported patch flags");
+  if ((b[6] & ~kFlagReloc) != 0 || b[7] != 0) throw PatchError("unsupported patch flags");
   PatchHeader h;
+  h.flags = b[6];
   h.oldSize = LoadU64(b.data() + 8);
   h.newSize = LoadU64(b.data() + 16);
   h.oldHash = LoadU64(b.data() + 24);
