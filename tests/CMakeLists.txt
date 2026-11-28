@@ -1,5 +1,7 @@
 add_executable(xpatch_tests
   TestFormat.cpp
+  TestExecutableFormat.cpp
+  TestCodeFolding.cpp
   TestLiteralCodec.cpp
   TestPatch.cpp)
 

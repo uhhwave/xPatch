@@ -28,6 +28,15 @@ std::vector<uint8_t> MakePatch(Bytes oldData, Bytes newData) {
   return std::vector<uint8_t>(bytes.begin(), bytes.end());
 }
 
+std::vector<uint8_t> MakeAnchoredPatch(Bytes oldData, Bytes newData) {
+  std::stringstream stream(std::ios::in | std::ios::out | std::ios::binary);
+  DiffEngine::Options options;
+  options.anchored = true;
+  DiffEngine(oldData, options).CreatePatch(newData, stream);
+  const std::string bytes = stream.str();
+  return std::vector<uint8_t>(bytes.begin(), bytes.end());
+}
+
 std::vector<uint8_t> ApplyPatch(Bytes oldData, Bytes patch) {
   std::stringstream stream(std::ios::in | std::ios::out | std::ios::binary);
   PatchApplier::Apply(oldData, patch, stream);
@@ -139,6 +148,48 @@ TEST(PatchTest, LiteralCompressionIsUsed) {
   const std::vector<uint8_t> patch = MakePatch(oldData, newData);
   EXPECT_LT(patch.size(), newData.size() * 3 / 4);
   EXPECT_EQ(ApplyPatch(oldData, patch), newData);
+}
+
+TEST(PatchTest, AnchoredAndFuzzyApply) {
+  const std::vector<uint8_t> oldData = RandomBytes(4096, 101);
+  std::vector<uint8_t> newData = oldData;
+  newData[2000] = 0x55;
+  newData.insert(newData.begin() + 2500, 32, 0x66);
+
+  const std::vector<uint8_t> patch = MakeAnchoredPatch(oldData, newData);
+  EXPECT_EQ(ApplyPatch(oldData, patch), newData);
+
+  std::vector<uint8_t> shifted = oldData;
+  shifted.insert(shifted.begin(), 8, 0xEE);
+  EXPECT_THROW(ApplyPatch(shifted, patch), PatchError);
+
+  std::stringstream output(std::ios::in | std::ios::out | std::ios::binary);
+  PatchApplier::ApplyOptions options;
+  options.fuzzy = true;
+  PatchApplier::Apply(shifted, patch, output, options);
+  EXPECT_EQ(output.str(), std::string(newData.begin(), newData.end()));
+}
+
+TEST(PatchTest, UndoRestoresOriginal) {
+  const std::vector<uint8_t> oldData = RandomBytes(2048, 77);
+  std::vector<uint8_t> newData = oldData;
+  newData.insert(newData.begin() + 300, 64, 0x5A);
+  newData.erase(newData.begin() + 900, newData.begin() + 960);
+
+  const std::vector<uint8_t> patch = MakePatch(oldData, newData);
+  std::stringstream undo(std::ios::in | std::ios::out | std::ios::binary);
+  PatchApplier::ApplyOptions options;
+  options.undoOut = &undo;
+
+  std::stringstream output(std::ios::in | std::ios::out | std::ios::binary);
+  PatchApplier::Apply(oldData, patch, output, options);
+  const std::string applied = output.str();
+
+  const std::string undoBytes = undo.str();
+  std::stringstream restored(std::ios::in | std::ios::out | std::ios::binary);
+  PatchApplier::Apply(Bytes(reinterpret_cast<const uint8_t*>(applied.data()), applied.size()),
+                      Bytes(reinterpret_cast<const uint8_t*>(undoBytes.data()), undoBytes.size()), restored);
+  EXPECT_EQ(restored.str(), std::string(oldData.begin(), oldData.end()));
 }
 
 TEST(PatchTest, WrongOldFileRejected) {
