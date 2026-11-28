@@ -80,13 +80,17 @@ The old `"DIFF"` format from v1 is incompatible.
 
 ## How the diff works
 
-The old file is indexed every 4 bytes with a 16-byte rolling polynomial hash.
+The old file is indexed every 4 bytes with a 12-byte rolling polynomial hash.
+The hash maintained during the scan is passed into candidate lookup instead of
+being recomputed.
 The index is a flat chained table capped at 4M entries and 64 candidates per
 bucket, so zero-padded files do not degrade into long scans. The new file is
 scanned byte by byte. Candidate matches are checked byte for byte, extended
 backwards, then compared with the next position. Adjacent copies are coalesced.
 Insert runs of at least 256 bytes are Huffman-compressed when that saves space;
-otherwise they stay raw.
+otherwise they stay raw. The Huffman code-length table uses run-length encoding
+when that is shorter than the flat 256-byte form, so small inserts can compress
+without paying a fixed header tax.
 
 ## Executable-aware modes
 
@@ -141,8 +145,8 @@ picking flags in CI.
   address bits are left alone. It is a compact subset, not a Courgette
   replacement.
 - Measured on two real builds of xpatch itself (136 KB to 148 KB), `--reloc`
-  still produced a larger patch than plain diffing: 64,534 bytes against
-  60,038. Converting relative operands to absolute addresses loses the case
+  still produced a larger patch than plain diffing: 62,249 bytes against
+  58,491. Converting relative operands to absolute addresses loses the case
   where both caller and target move together. Do not enable `--reloc` expecting
   smaller patches until target-index folding replaces absolute addresses.
 - Fuzzy anchors choose the occurrence nearest the declared offset, so repeated
