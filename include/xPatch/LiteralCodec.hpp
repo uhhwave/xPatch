@@ -181,12 +181,74 @@ class BitReader {
 
 }  // namespace detail
 
+namespace detail {
+
+// The code-length table is the dominant cost for small INSERT runs. Encode it
+// as run-length pairs when that is smaller than the flat 256-byte form.
+inline std::vector<uint8_t> EncodeLengths(const Lengths& lengths) {
+  std::vector<uint8_t> runLength;
+  runLength.push_back(1);
+  size_t index = 0;
+  while (index < kTableSize) {
+    const uint8_t value = lengths[index];
+    size_t run = 1;
+    while (index + run < kTableSize && lengths[index + run] == value) ++run;
+    runLength.push_back(value);
+    size_t remaining = run;
+    do {
+      uint8_t byte = static_cast<uint8_t>(remaining & 0x7F);
+      remaining >>= 7;
+      if (remaining != 0) byte |= 0x80;
+      runLength.push_back(byte);
+    } while (remaining != 0);
+    index += run;
+  }
+  if (runLength.size() <= kTableSize + 1) return runLength;
+
+  std::vector<uint8_t> flat;
+  flat.push_back(0);
+  flat.insert(flat.end(), lengths.begin(), lengths.end());
+  return flat;
+}
+
+inline Lengths DecodeLengths(Bytes data, size_t& consumed) {
+  Lengths lengths{};
+  if (data.empty() || data[0] > 1) throw PatchError("bad Huffman table encoding");
+  if (data[0] == 0) {
+    if (data.size() < kTableSize + 1) throw PatchError("compressed literal stream too short");
+    std::copy_n(data.begin() + 1, kTableSize, lengths.begin());
+    consumed = kTableSize + 1;
+    return lengths;
+  }
+
+  size_t position = 1;
+  size_t filled = 0;
+  while (filled < kTableSize) {
+    if (position >= data.size()) throw PatchError("compressed literal stream too short");
+    const uint8_t value = data[position++];
+    uint64_t run = 0;
+    int shift = 0;
+    uint8_t byte;
+    do {
+      if (position >= data.size() || shift > 28) throw PatchError("bad Huffman table run");
+      byte = data[position++];
+      run |= static_cast<uint64_t>(byte & 0x7F) << shift;
+      shift += 7;
+    } while ((byte & 0x80) != 0);
+    for (uint64_t i = 0; i < run && filled < kTableSize; ++i) lengths[filled++] = value;
+  }
+  consumed = position;
+  return lengths;
+}
+
+}  // namespace detail
+
 inline std::vector<uint8_t> CompressLiterals(Bytes data) {
   if (data.empty()) return {};
   detail::Lengths lengths = detail::BuildLengths(data);
   if (lengths == detail::Lengths{}) return {};
 
-  std::vector<uint8_t> out(lengths.begin(), lengths.end());
+  std::vector<uint8_t> out = detail::EncodeLengths(lengths);
   auto [codes, table] = detail::BuildCodes(lengths);
   detail::BitWriter writer(out);
   for (uint8_t b : data) writer.Write(codes[b], lengths[b]);
@@ -195,14 +257,12 @@ inline std::vector<uint8_t> CompressLiterals(Bytes data) {
 }
 
 inline std::vector<uint8_t> DecompressLiterals(Bytes data, size_t expectedSize) {
-  if (data.size() < detail::kTableSize) throw PatchError("compressed literal stream too short");
-
-  detail::Lengths lengths{};
-  std::copy_n(data.begin(), detail::kTableSize, lengths.begin());
+  size_t headerSize = 0;
+  detail::Lengths lengths = detail::DecodeLengths(data, headerSize);
   auto built = detail::BuildCodes(lengths);
   const detail::DecodeTable& table = built.second;
 
-  detail::BitReader reader(data.subspan(detail::kTableSize));
+  detail::BitReader reader(data.subspan(headerSize));
   std::vector<uint8_t> out;
   out.reserve(expectedSize);
   for (size_t i = 0; i < expectedSize; ++i) out.push_back(reader.Symbol(table));

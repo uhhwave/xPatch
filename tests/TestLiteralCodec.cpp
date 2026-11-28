@@ -42,6 +42,13 @@ TEST(LiteralCodecTest, TextCompresses) {
   EXPECT_EQ(DecompressLiterals(compressed, data.size()), data);
 }
 
+TEST(LiteralCodecTest, SmallRunsUseCompactHeader) {
+  std::vector<uint8_t> data(256, 0x41);
+  std::vector<uint8_t> compressed = CompressLiterals(data);
+  EXPECT_LT(compressed.size(), 260u);
+  EXPECT_EQ(DecompressLiterals(compressed, data.size()), data);
+}
+
 TEST(LiteralCodecTest, CorruptionNeverCrashes) {
   std::string text;
   for (int i = 0; i < 100; ++i) text += "the quick brown fox jumps over the lazy dog\n";
