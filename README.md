@@ -6,9 +6,11 @@ no runtime dependencies and no external codec; the Huffman compressor and patch
 parser are in-tree.
 
 ```
-xpatch diff  <old> <new> <patch>
-xpatch apply <old> <patch> <output>
+xpatch diff  [--reloc] [--anchored] <old> <new> <patch>
+xpatch apply [--reloc] [--fuzzy] <old> <patch> <output> [--undo-out <file>]
 xpatch info  <patch>
+xpatch map   <old> <new>
+xpatch pack  <patch> <update.exe>
 ```
 
 ## Design
@@ -84,6 +86,31 @@ Candidate matches are checked byte for byte, extended backwards, then compared
 with the next position. Adjacent copies are coalesced. Insert runs of at least
 256 bytes are Huffman-compressed when that saves space; otherwise they stay raw.
 
+## Executable-aware modes
+
+`xpatch map old new` parses PE, ELF and Mach-O headers and prints which sections
+changed, including bytes changed inside each section. It is a fast way to see
+whether a patch is mostly code, resources or timestamps.
+
+`xpatch diff --reloc` folds x86-64 relative CALL, JMP, Jcc and RIP-relative
+operands into their target virtual addresses before diffing. The applier folds
+them back after patching, so moving a caller past an unchanged target no longer
+breaks the match. `apply --reloc` is selected automatically by a flag in the
+patch header, but passing `--reloc` explicitly is harmless.
+
+`xpatch diff --anchored` stores a 16-byte context signature with each COPY.
+Strict apply checks the signature at the declared offset. `apply --fuzzy` skips
+the old-file hash and searches the supplied file for each signature, so a
+locally tweaked or slightly shifted base can still be patched. An ambiguous
+signature is rejected.
+
+`apply --undo-out rollback.patch` builds a reverse patch locally while applying.
+It costs CPU and 8 bytes of RAM per byte of the old file, but no extra download.
+
+`xpatch pack patch update.exe` appends the patch to `xpatch_stub`, a standalone
+applier that prompts for the old file and output path. The result is one file a
+user can run without installing the CLI.
+
 ## Limits
 
 - FNV-1a 64 catches accidental corruption. It is not a cryptographic MAC, so
@@ -94,6 +121,16 @@ with the next position. Adjacent copies are coalesced. Insert runs of at least
 - The diff aims for reasonable speed and patch size. For smaller patches use
   `zstd --patch-from`, `xdelta3`, `bsdiff` or HDiffPatch.
 - Files larger than `size_t` cannot be mapped on a given platform.
+- Relocation folding covers common x86-64 opcodes only. There is no ARM64, no
+  VEX or EVEX, and cross-module calls with different high address bits are left
+  alone. It is a compact subset, not a Courgette replacement.
+- Fuzzy anchors need to be unique in the supplied file. Repetitive data such as
+  long runs of identical text can produce ambiguous matches and be rejected.
+  The pragmatic fix is a longer anchor or a second signature, neither of which
+  is implemented.
+- The packed stub links the C runtime statically, so it is around 290 KB on
+  Windows rather than the 15-30 KB a no-runtime stub could reach.
+- Undo generation allocates 8 bytes per old byte while applying.
 
 ## Tests
 
