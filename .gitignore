@@ -1,0 +1,7 @@
+/build/
+/build-*/
+/out/
+*.bin
+*.patch
+*.tmp
+.DS_Store
