@@ -3,9 +3,10 @@ add_executable(xpatch_tests
   TestExecutableFormat.cpp
   TestCodeFolding.cpp
   TestLiteralCodec.cpp
-  TestPatch.cpp)
+  TestPatch.cpp
+  TestCApi.cpp)
 
-target_link_libraries(xpatch_tests PRIVATE xpatch_core GTest::gtest_main)
+target_link_libraries(xpatch_tests PRIVATE xpatch_core xpatch_c GTest::gtest_main)
 
 if(MSVC)
   target_compile_options(xpatch_tests PRIVATE /W4 /permissive- /EHsc)
