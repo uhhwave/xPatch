@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -30,6 +31,7 @@ void Usage(std::ostream& out) {
       << "  xpatch info  <patch>                show patch metadata\n"
       << "  xpatch map   <old> <new>            show which sections changed\n"
       << "  xpatch pack  <patch> <out.exe>      make a self-extracting updater\n"
+      << "  xpatch bench <old> <new>            compare patch sizes and timings\n"
       << "  xpatch --help | --version\n";
 }
 
@@ -75,6 +77,34 @@ void RunApply(const char* oldPath, const char* patchPath, const char* newPath, b
   if (undo) undo->Commit();
   std::cerr << "patch applied and verified: " << std::filesystem::file_size(newPath) << " bytes\n";
   if (!undoPath.empty()) std::cerr << "undo patch written: " << undoPath << '\n';
+}
+
+void RunBench(const char* oldPath, const char* newPath) {
+  MappedFile oldFile(oldPath);
+  MappedFile newFile(newPath);
+  std::cout << "new file: " << newFile.Size() << " bytes\n";
+
+  auto row = [&](const char* label, auto&& generate) {
+    const auto started = std::chrono::steady_clock::now();
+    std::stringstream stream(std::ios::in | std::ios::out | std::ios::binary);
+    generate(stream);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - started)
+                             .count();
+    const size_t size = stream.str().size();
+    const double ratio = newFile.Size() == 0 ? 0.0 : 100.0 * static_cast<double>(size) / newFile.Size();
+    std::cout << std::left << std::setw(12) << label << std::right << std::setw(12) << size
+              << std::fixed << std::setprecision(2) << std::setw(10) << ratio << std::defaultfloat
+              << std::setw(8) << elapsed << " ms\n";
+  };
+
+  row("plain", [&](std::ostream& out) { DiffEngine(oldFile.View()).CreatePatch(newFile.View(), out); });
+  row("reloc", [&](std::ostream& out) { CreateRelocPatch(oldFile.View(), newFile.View(), out); });
+  DiffEngine::Options options;
+  options.anchored = true;
+  row("anchored", [&](std::ostream& out) {
+    DiffEngine(oldFile.View(), options).CreatePatch(newFile.View(), out);
+  });
 }
 
 void RunPack(const char* selfPath, const char* patchPath, const char* outPath) {
@@ -285,6 +315,14 @@ int main(int argc, char* argv[]) {
         return 1;
       }
       RunPack(argv[0], argv[2], argv[3]);
+      return 0;
+    }
+    if (command == "bench") {
+      if (argc != 4) {
+        Usage(std::cerr);
+        return 1;
+      }
+      RunBench(argv[2], argv[3]);
       return 0;
     }
 
