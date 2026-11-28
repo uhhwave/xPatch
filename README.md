@@ -136,6 +136,11 @@ picking flags in CI.
 - Relocation folding covers common x86-64 opcodes only. There is no ARM64, no
   VEX or EVEX, and cross-module calls with different high address bits are left
   alone. It is a compact subset, not a Courgette replacement.
+- Measured on two real builds of xpatch itself (136 KB to 147 KB), `--reloc`
+  produced a larger patch than plain diffing: 83,910 bytes against 71,048.
+  Converting relative operands to absolute addresses loses the case where both
+  caller and target move together and the relative displacement stays the same.
+  Do not enable `--reloc` expecting smaller patches until that is redesigned.
 - Fuzzy anchors need to be unique in the supplied file. Repetitive data such as
   long runs of identical text can produce ambiguous matches and be rejected.
   The pragmatic fix is a longer anchor or a second signature, neither of which

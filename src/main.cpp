@@ -31,6 +31,7 @@ void Usage(std::ostream& out) {
       << "  xpatch info  <patch>                show patch metadata\n"
       << "  xpatch map   <old> <new>            show which sections changed\n"
       << "  xpatch pack  <patch> <out.exe>      make a self-extracting updater\n"
+      << "               [--title T] [--version V] [--target FILE]\n"
       << "  xpatch bench <old> <new>            compare patch sizes and timings\n"
       << "  xpatch --help | --version\n";
 }
@@ -107,21 +108,56 @@ void RunBench(const char* oldPath, const char* newPath) {
   });
 }
 
-void RunPack(const char* selfPath, const char* patchPath, const char* outPath) {
+std::vector<uint8_t> ReadAllBytes(const std::filesystem::path& path, const char* label) {
+  std::ifstream file(path, std::ios::binary);
+  if (!file) throw std::runtime_error(std::string("cannot read ") + label + ": " + path.string());
+  return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+void RunPack(const char* selfPath, const char* patchPath, const char* outPath, const std::string& title,
+             const std::string& version, const std::string& target) {
+  const std::filesystem::path directory = std::filesystem::path(selfPath).parent_path();
+  const std::vector<uint8_t> patchBytes = ReadAllBytes(patchPath, "patch");
+
 #ifdef _WIN32
-  const char* stubName = "xpatch_stub.exe";
+  const std::filesystem::path stubPath = directory / "xpatch_gui.exe";
+  const std::filesystem::path dllPath = directory / "xpatch.dll";
+  const std::vector<uint8_t> stubBytes = ReadAllBytes(stubPath, "GUI stub");
+  const std::vector<uint8_t> dllBytes = ReadAllBytes(dllPath, "shared library");
+
+  std::vector<uint8_t> payload;
+  const char magic[] = "XPMD";
+  payload.insert(payload.end(), magic, magic + 4);
+  auto appendLength = [&](size_t value) {
+    for (int i = 0; i < 4; ++i) payload.push_back(static_cast<uint8_t>(value >> (8 * i)));
+  };
+  appendLength(title.size());
+  appendLength(version.size());
+  appendLength(target.size());
+  appendLength(dllBytes.size());
+  appendLength(patchBytes.size());
+  payload.insert(payload.end(), title.begin(), title.end());
+  payload.insert(payload.end(), version.begin(), version.end());
+  payload.insert(payload.end(), target.begin(), target.end());
+  payload.insert(payload.end(), dllBytes.begin(), dllBytes.end());
+  payload.insert(payload.end(), patchBytes.begin(), patchBytes.end());
+
+  {
+    AtomicFileWriter output(outPath);
+    output.Stream().write(reinterpret_cast<const char*>(stubBytes.data()),
+                          static_cast<std::streamsize>(stubBytes.size()));
+    output.Commit();
+  }
+  HANDLE resource = BeginUpdateResourceW(std::filesystem::path(outPath).c_str(), FALSE);
+  if (!resource) throw std::runtime_error("cannot open packed executable for resource update");
+  if (!UpdateResourceW(resource, reinterpret_cast<LPCWSTR>(RT_RCDATA), L"XPATCH_PAYLOAD", 0, payload.data(),
+                       static_cast<DWORD>(payload.size())) ||
+      !EndUpdateResourceW(resource, FALSE)) {
+    throw std::runtime_error("cannot embed patch resource");
+  }
 #else
-  const char* stubName = "xpatch_stub";
-#endif
-  const std::filesystem::path stubPath = std::filesystem::path(selfPath).parent_path() / stubName;
-  std::ifstream stub(stubPath, std::ios::binary);
-  if (!stub) throw std::runtime_error("cannot find the applier stub: " + stubPath.string());
-  std::ifstream patch(patchPath, std::ios::binary);
-  if (!patch) throw std::runtime_error("cannot read patch: " + std::string(patchPath));
-
-  const std::vector<uint8_t> stubBytes{std::istreambuf_iterator<char>(stub), std::istreambuf_iterator<char>()};
-  const std::vector<uint8_t> patchBytes{std::istreambuf_iterator<char>(patch), std::istreambuf_iterator<char>()};
-
+  const std::filesystem::path stubPath = directory / "xpatch_stub";
+  const std::vector<uint8_t> stubBytes = ReadAllBytes(stubPath, "stub");
   AtomicFileWriter output(outPath);
   output.Stream().write(reinterpret_cast<const char*>(stubBytes.data()),
                         static_cast<std::streamsize>(stubBytes.size()));
@@ -132,8 +168,6 @@ void RunPack(const char* selfPath, const char* patchPath, const char* outPath) {
   StoreU64(footer + 8, patchBytes.size());
   output.Stream().write(reinterpret_cast<const char*>(footer), 16);
   output.Commit();
-
-#ifndef _WIN32
   std::filesystem::permissions(outPath, std::filesystem::perms::owner_exec | std::filesystem::perms::group_exec |
                                             std::filesystem::perms::others_exec,
                                std::filesystem::perm_options::add);
@@ -310,11 +344,29 @@ int main(int argc, char* argv[]) {
       return 0;
     }
     if (command == "pack") {
-      if (argc != 4) {
+      std::string title = "xPatch Update";
+      std::string version = "1.0";
+      std::string target = "App.exe";
+      std::vector<std::string> positional;
+      for (int i = 2; i < argc; ++i) {
+        const std::string argument = argv[i];
+        if (argument == "--title" || argument == "--version" || argument == "--target") {
+          if (++i >= argc) {
+            Usage(std::cerr);
+            return 1;
+          }
+          if (argument == "--title") title = argv[i];
+          if (argument == "--version") version = argv[i];
+          if (argument == "--target") target = argv[i];
+        } else {
+          positional.push_back(argument);
+        }
+      }
+      if (positional.size() != 2) {
         Usage(std::cerr);
         return 1;
       }
-      RunPack(argv[0], argv[2], argv[3]);
+      RunPack(argv[0], positional[0].c_str(), positional[1].c_str(), title, version, target);
       return 0;
     }
     if (command == "bench") {
