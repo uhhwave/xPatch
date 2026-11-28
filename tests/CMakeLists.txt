@@ -4,9 +4,12 @@ add_executable(xpatch_tests
   TestCodeFolding.cpp
   TestLiteralCodec.cpp
   TestPatch.cpp
-  TestCApi.cpp)
+  TestCApi.cpp
+  TestSharedLibrary.cpp)
 
 target_link_libraries(xpatch_tests PRIVATE xpatch_core xpatch_c GTest::gtest_main)
+target_compile_definitions(xpatch_tests PRIVATE XPATCH_SHARED_PATH="$<TARGET_FILE:xpatch_shared>")
+add_dependencies(xpatch_tests xpatch_shared)
 
 if(MSVC)
   target_compile_options(xpatch_tests PRIVATE /W4 /permissive- /EHsc)

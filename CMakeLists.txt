@@ -22,7 +22,18 @@ target_include_directories(xpatch_core INTERFACE
 
 add_library(xpatch_c STATIC src/libxpatch.cpp)
 target_link_libraries(xpatch_c PUBLIC xpatch_core)
-set_target_properties(xpatch_c PROPERTIES OUTPUT_NAME xpatch)
+set_target_properties(xpatch_c PROPERTIES OUTPUT_NAME xpatch_static)
+
+add_library(xpatch_shared SHARED src/libxpatch.cpp)
+target_link_libraries(xpatch_shared PUBLIC xpatch_core)
+target_compile_definitions(xpatch_shared PRIVATE XPATCH_BUILD_SHARED)
+set_target_properties(xpatch_shared PROPERTIES OUTPUT_NAME xpatch)
+if(MSVC)
+  set_property(TARGET xpatch_shared PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
+if(NOT MSVC)
+  target_compile_options(xpatch_shared PRIVATE -fvisibility=hidden)
+endif()
 
 add_executable(xpatch src/main.cpp)
 target_link_libraries(xpatch PRIVATE xpatch_core)
@@ -32,6 +43,15 @@ add_executable(xpatch_stub src/stub.cpp)
 target_link_libraries(xpatch_stub PRIVATE xpatch_core)
 if(MSVC)
   set_property(TARGET xpatch_stub PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
+
+if(WIN32)
+  add_executable(xpatch_gui WIN32 src/stub_gui.cpp)
+  target_link_libraries(xpatch_gui PRIVATE kernel32 user32 comdlg32 shell32)
+  if(MSVC)
+    target_compile_options(xpatch_gui PRIVATE /GS- /GR- /Od)
+    target_link_options(xpatch_gui PRIVATE /ENTRY:WinMainCRTStartup /NODEFAULTLIB /SUBSYSTEM:WINDOWS)
+  endif()
 endif()
 
 if(MSVC)
@@ -46,8 +66,13 @@ if(XPATCH_SANITIZERS AND NOT MSVC)
 endif()
 
 include(GNUInstallDirs)
-install(TARGETS xpatch xpatch_stub xpatch_c RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-                      ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(TARGETS xpatch xpatch_stub xpatch_c xpatch_shared
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+if(WIN32)
+  install(TARGETS xpatch_gui RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
 if(XPATCH_BUILD_TESTS)
