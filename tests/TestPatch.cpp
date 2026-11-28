@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <random>
 #include <sstream>
@@ -167,6 +168,24 @@ TEST(PatchTest, AnchoredAndFuzzyApply) {
   PatchApplier::ApplyOptions options;
   options.fuzzy = true;
   PatchApplier::Apply(shifted, patch, output, options);
+  EXPECT_EQ(output.str(), std::string(newData.begin(), newData.end()));
+}
+
+TEST(PatchTest, FuzzyPicksNearestRepeatedAnchor) {
+  std::vector<uint8_t> oldData = RandomBytes(4096, 202);
+  std::vector<uint8_t> anchor(oldData.begin() + 1000, oldData.begin() + 1032);
+  std::copy(anchor.begin(), anchor.end(), oldData.begin() + 3000);
+
+  std::vector<uint8_t> newData = oldData;
+  newData[1032] = 0x33;
+
+  const std::vector<uint8_t> patch = MakeAnchoredPatch(oldData, newData);
+  oldData.insert(oldData.begin(), 8, 0x44);
+
+  std::stringstream output(std::ios::in | std::ios::out | std::ios::binary);
+  PatchApplier::ApplyOptions options;
+  options.fuzzy = true;
+  PatchApplier::Apply(oldData, patch, output, options);
   EXPECT_EQ(output.str(), std::string(newData.begin(), newData.end()));
 }
 

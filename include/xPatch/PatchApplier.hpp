@@ -62,7 +62,7 @@ class PatchApplier {
         const uint64_t length = reader.VarInt();
         uint64_t offset = declaredOffset;
         if (options.fuzzy) {
-          offset = FindAnchor(oldData, anchor);
+          offset = FindAnchor(oldData, anchor, declaredOffset);
         } else if (declaredOffset > oldData.size() || anchor.size() > oldData.size() - declaredOffset ||
                    !std::equal(anchor.begin(), anchor.end(),
                                oldData.begin() + static_cast<std::ptrdiff_t>(declaredOffset))) {
@@ -147,18 +147,31 @@ class PatchApplier {
     WriteVarInt(out, length);
   }
 
-  static uint64_t FindAnchor(Bytes oldData, Bytes anchor) {
+  static uint64_t FindAnchor(Bytes oldData, Bytes anchor, uint64_t declaredOffset) {
     if (anchor.empty() || anchor.size() > oldData.size()) throw PatchError("copy anchor not found");
-    uint64_t found = 0;
-    int matches = 0;
+    std::vector<uint64_t> hits;
     for (size_t i = 0; i + anchor.size() <= oldData.size(); ++i) {
-      if (std::equal(anchor.begin(), anchor.end(), oldData.begin() + static_cast<std::ptrdiff_t>(i))) {
-        found = i;
-        if (++matches > 1) throw PatchError("copy anchor is ambiguous in the old file");
+      if (std::equal(anchor.begin(), anchor.end(), oldData.begin() + static_cast<std::ptrdiff_t>(i)))
+        hits.push_back(i);
+    }
+    if (hits.empty()) throw PatchError("copy anchor not found in the old file");
+
+    auto distance = [](uint64_t a, uint64_t b) { return a > b ? a - b : b - a; };
+    uint64_t best = hits[0];
+    uint64_t bestDistance = distance(best, declaredOffset);
+    bool tied = false;
+    for (size_t i = 1; i < hits.size(); ++i) {
+      const uint64_t candidateDistance = distance(hits[i], declaredOffset);
+      if (candidateDistance < bestDistance) {
+        best = hits[i];
+        bestDistance = candidateDistance;
+        tied = false;
+      } else if (candidateDistance == bestDistance) {
+        tied = true;
       }
     }
-    if (matches == 0) throw PatchError("copy anchor not found in the old file");
-    return found;
+    if (tied) throw PatchError("copy anchor is ambiguous in the old file");
+    return best;
   }
 
   static void RequireSize(uint64_t value) {
