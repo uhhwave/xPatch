@@ -23,6 +23,13 @@ target_include_directories(xpatch_core INTERFACE
 add_executable(xpatch src/main.cpp)
 target_link_libraries(xpatch PRIVATE xpatch_core)
 
+# The packed updater carries its own runtime, so link the CRT statically.
+add_executable(xpatch_stub src/stub.cpp)
+target_link_libraries(xpatch_stub PRIVATE xpatch_core)
+if(MSVC)
+  set_property(TARGET xpatch_stub PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
+
 if(MSVC)
   target_compile_options(xpatch PRIVATE /W4 /permissive- /EHsc)
 else()
@@ -35,7 +42,7 @@ if(XPATCH_SANITIZERS AND NOT MSVC)
 endif()
 
 include(GNUInstallDirs)
-install(TARGETS xpatch RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS xpatch xpatch_stub RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
 if(XPATCH_BUILD_TESTS)

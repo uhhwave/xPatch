@@ -1,14 +1,22 @@
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
+#include <map>
+#include <optional>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "xPatch/DiffEngine.hpp"
+#include "xPatch/ExecutableFormat.hpp"
 #include "xPatch/FileIO.hpp"
 #include "xPatch/PatchApplier.hpp"
 #include "xPatch/PatchFormat.hpp"
+#include "xPatch/RelocPatch.hpp"
 
 using namespace xpatch;
 
@@ -17,9 +25,11 @@ namespace {
 void Usage(std::ostream& out) {
   out << "xpatch 2.0.0 - verified binary delta patches\n\n"
       << "Usage:\n"
-      << "  xpatch diff  <old> <new> <patch>    create a patch\n"
-      << "  xpatch apply <old> <patch> <out>    apply and verify a patch\n"
+      << "  xpatch diff [--reloc] [--anchored] <old> <new> <patch>\n"
+      << "  xpatch apply [--reloc] [--fuzzy] <old> <patch> <out> [--undo-out <file>]\n"
       << "  xpatch info  <patch>                show patch metadata\n"
+      << "  xpatch map   <old> <new>            show which sections changed\n"
+      << "  xpatch pack  <patch> <out.exe>      make a self-extracting updater\n"
       << "  xpatch --help | --version\n";
 }
 
@@ -29,22 +39,134 @@ std::string Hex(uint64_t value) {
   return out.str();
 }
 
-void RunDiff(const char* oldPath, const char* newPath, const char* patchPath) {
+void RunDiff(const char* oldPath, const char* newPath, const char* patchPath, bool reloc, bool anchored) {
   MappedFile oldFile(oldPath);
   MappedFile newFile(newPath);
   AtomicFileWriter output(patchPath);
-  DiffEngine(oldFile.View()).CreatePatch(newFile.View(), output.Stream());
+  DiffEngine::Options options;
+  options.anchored = anchored;
+  if (reloc) {
+    CreateRelocPatch(oldFile.View(), newFile.View(), output.Stream(), options);
+  } else {
+    DiffEngine(oldFile.View(), options).CreatePatch(newFile.View(), output.Stream());
+  }
   output.Commit();
   std::cerr << "patch written: " << std::filesystem::file_size(patchPath) << " bytes\n";
 }
 
-void RunApply(const char* oldPath, const char* patchPath, const char* newPath) {
+void RunApply(const char* oldPath, const char* patchPath, const char* newPath, bool reloc,
+              const std::string& undoPath, bool fuzzy) {
   MappedFile oldFile(oldPath);
   MappedFile patchFile(patchPath);
   AtomicFileWriter output(newPath);
-  PatchApplier::Apply(oldFile.View(), patchFile.View(), output.Stream());
+  std::optional<AtomicFileWriter> undo;
+  if (!undoPath.empty()) undo.emplace(undoPath);
+  std::ostream* undoStream = undo ? &undo->Stream() : nullptr;
+
+  if (reloc) {
+    ApplyRelocPatch(oldFile.View(), patchFile.View(), output.Stream(), undoStream, fuzzy);
+  } else {
+    PatchApplier::ApplyOptions options;
+    options.undoOut = undoStream;
+    options.fuzzy = fuzzy;
+    PatchApplier::Apply(oldFile.View(), patchFile.View(), output.Stream(), options);
+  }
   output.Commit();
+  if (undo) undo->Commit();
   std::cerr << "patch applied and verified: " << std::filesystem::file_size(newPath) << " bytes\n";
+  if (!undoPath.empty()) std::cerr << "undo patch written: " << undoPath << '\n';
+}
+
+void RunPack(const char* selfPath, const char* patchPath, const char* outPath) {
+#ifdef _WIN32
+  const char* stubName = "xpatch_stub.exe";
+#else
+  const char* stubName = "xpatch_stub";
+#endif
+  const std::filesystem::path stubPath = std::filesystem::path(selfPath).parent_path() / stubName;
+  std::ifstream stub(stubPath, std::ios::binary);
+  if (!stub) throw std::runtime_error("cannot find the applier stub: " + stubPath.string());
+  std::ifstream patch(patchPath, std::ios::binary);
+  if (!patch) throw std::runtime_error("cannot read patch: " + std::string(patchPath));
+
+  const std::vector<uint8_t> stubBytes{std::istreambuf_iterator<char>(stub), std::istreambuf_iterator<char>()};
+  const std::vector<uint8_t> patchBytes{std::istreambuf_iterator<char>(patch), std::istreambuf_iterator<char>()};
+
+  AtomicFileWriter output(outPath);
+  output.Stream().write(reinterpret_cast<const char*>(stubBytes.data()),
+                        static_cast<std::streamsize>(stubBytes.size()));
+  output.Stream().write(reinterpret_cast<const char*>(patchBytes.data()),
+                        static_cast<std::streamsize>(patchBytes.size()));
+  uint8_t footer[16];
+  std::memcpy(footer, "XPSTUB01", 8);
+  StoreU64(footer + 8, patchBytes.size());
+  output.Stream().write(reinterpret_cast<const char*>(footer), 16);
+  output.Commit();
+
+#ifndef _WIN32
+  std::filesystem::permissions(outPath, std::filesystem::perms::owner_exec | std::filesystem::perms::group_exec |
+                                            std::filesystem::perms::others_exec,
+                               std::filesystem::perm_options::add);
+#endif
+  std::cerr << "self-extracting patch written: " << outPath << '\n';
+}
+
+const char* FormatName(BinaryFormat format) {
+  switch (format) {
+    case BinaryFormat::PE32: return "PE32";
+    case BinaryFormat::PE64: return "PE32+";
+    case BinaryFormat::ELF32: return "ELF32";
+    case BinaryFormat::ELF64: return "ELF64";
+    case BinaryFormat::MachO64: return "Mach-O 64";
+    case BinaryFormat::Unknown: return "unknown";
+  }
+  return "unknown";
+}
+
+uint64_t ChangedBytes(const Section& oldSection, const Section& newSection, Bytes oldData, Bytes newData) {
+  const uint64_t common = std::min(oldSection.fileSize, newSection.fileSize);
+  uint64_t changed = 0;
+  for (uint64_t i = 0; i < common; ++i) {
+    const size_t a = static_cast<size_t>(oldSection.fileOffset + i);
+    const size_t b = static_cast<size_t>(newSection.fileOffset + i);
+    if (a < oldData.size() && b < newData.size() && oldData[a] != newData[b]) ++changed;
+  }
+  return changed + (oldSection.fileSize > newSection.fileSize ? oldSection.fileSize - newSection.fileSize
+                                                              : newSection.fileSize - oldSection.fileSize);
+}
+
+void RunMap(const char* oldPath, const char* newPath) {
+  MappedFile oldFile(oldPath);
+  MappedFile newFile(newPath);
+  const BinaryInfo oldInfo = ParseBinary(oldFile.View());
+  const BinaryInfo newInfo = ParseBinary(newFile.View());
+
+  std::cout << "old: " << FormatName(oldInfo.format) << " base " << Hex(oldInfo.imageBase) << '\n'
+            << "new: " << FormatName(newInfo.format) << " base " << Hex(newInfo.imageBase) << '\n';
+
+  std::map<std::string, const Section*> oldSections;
+  std::map<std::string, const Section*> newSections;
+  for (const Section& section : oldInfo.sections) oldSections[section.name] = &section;
+  for (const Section& section : newInfo.sections) newSections[section.name] = &section;
+
+  std::cout << std::left << std::setw(20) << "section" << std::right << std::setw(12) << "old"
+            << std::setw(12) << "new" << std::setw(14) << "changed" << "  kind\n";
+  for (const auto& [name, oldSection] : oldSections) {
+    const auto other = newSections.find(name);
+    const uint64_t changed = other == newSections.end()
+                                 ? oldSection->fileSize
+                                 : ChangedBytes(*oldSection, *other->second, oldFile.View(), newFile.View());
+    const uint64_t newSize = other == newSections.end() ? 0 : other->second->fileSize;
+    std::cout << std::left << std::setw(20) << name << std::right << std::setw(12) << oldSection->fileSize
+              << std::setw(12) << newSize << std::setw(14) << changed
+              << (oldSection->code ? "  code" : "  data") << '\n';
+  }
+  for (const auto& [name, section] : newSections) {
+    if (oldSections.contains(name)) continue;
+    std::cout << std::left << std::setw(20) << name << std::right << std::setw(12) << 0
+              << std::setw(12) << section->fileSize << std::setw(14) << section->fileSize
+              << (section->code ? "  code" : "  data") << '\n';
+  }
 }
 
 void RunInfo(const char* patchPath) {
@@ -59,6 +181,11 @@ void RunInfo(const char* patchPath) {
     const uint8_t op = reader.Byte();
     if (op == static_cast<uint8_t>(OpCode::End)) break;
     if (op == static_cast<uint8_t>(OpCode::Copy)) {
+      reader.VarInt();
+      reader.VarInt();
+      ++copies;
+    } else if (op == static_cast<uint8_t>(OpCode::CopyAnchored)) {
+      reader.Take(static_cast<size_t>(reader.VarInt()));
       reader.VarInt();
       reader.VarInt();
       ++copies;
@@ -101,20 +228,39 @@ int main(int argc, char* argv[]) {
       std::cout << "xpatch 2.0.0\n";
       return 0;
     }
-    if (command == "diff") {
-      if (argc != 5) {
+    if (command == "diff" || command == "apply") {
+      bool reloc = false;
+      bool anchored = false;
+      bool fuzzy = false;
+      std::string undoPath;
+      std::vector<std::string> positional;
+      for (int i = 2; i < argc; ++i) {
+        const std::string argument = argv[i];
+        if (argument == "--reloc") {
+          reloc = true;
+        } else if (argument == "--anchored") {
+          anchored = true;
+        } else if (argument == "--fuzzy") {
+          fuzzy = true;
+        } else if (argument == "--undo-out") {
+          if (++i >= argc) {
+            Usage(std::cerr);
+            return 1;
+          }
+          undoPath = argv[i];
+        } else {
+          positional.push_back(argument);
+        }
+      }
+      if (positional.size() != 3) {
         Usage(std::cerr);
         return 1;
       }
-      RunDiff(argv[2], argv[3], argv[4]);
-      return 0;
-    }
-    if (command == "apply") {
-      if (argc != 5) {
-        Usage(std::cerr);
-        return 1;
+      if (command == "diff") {
+        RunDiff(positional[0].c_str(), positional[1].c_str(), positional[2].c_str(), reloc, anchored);
+      } else {
+        RunApply(positional[0].c_str(), positional[1].c_str(), positional[2].c_str(), reloc, undoPath, fuzzy);
       }
-      RunApply(argv[2], argv[3], argv[4]);
       return 0;
     }
     if (command == "info") {
@@ -123,6 +269,22 @@ int main(int argc, char* argv[]) {
         return 1;
       }
       RunInfo(argv[2]);
+      return 0;
+    }
+    if (command == "map") {
+      if (argc != 4) {
+        Usage(std::cerr);
+        return 1;
+      }
+      RunMap(argv[2], argv[3]);
+      return 0;
+    }
+    if (command == "pack") {
+      if (argc != 4) {
+        Usage(std::cerr);
+        return 1;
+      }
+      RunPack(argv[0], argv[2], argv[3]);
       return 0;
     }
 
