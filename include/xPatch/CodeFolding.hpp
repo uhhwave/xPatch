@@ -59,8 +59,28 @@ inline Decoded Decode(const uint8_t* p, size_t available) {
     return p[i++];
   };
 
-  while (i < available && i < 15 && IsPrefix(p[i])) {
-    const uint8_t prefix = p[i++];
+  while (i < available && i < 15) {
+    const uint8_t prefix = p[i];
+    if (prefix == 0xC5) {  // VEX2: two prefix bytes, then opcode
+      if (i + 2 > available || i + 2 > 15) return result;
+      rexB = false;
+      i += 2;
+      break;
+    }
+    if (prefix == 0xC4) {  // VEX3: three prefix bytes, then opcode
+      if (i + 3 > available || i + 3 > 15) return result;
+      rexB = (p[i + 2] & 0x04) != 0;
+      i += 3;
+      break;
+    }
+    if (prefix == 0x62) {  // EVEX: four prefix bytes, then opcode
+      if (i + 4 > available || i + 4 > 15) return result;
+      rexB = (p[i + 3] & 0x04) != 0;
+      i += 4;
+      break;
+    }
+    if (!IsPrefix(prefix)) break;
+    ++i;
     if (prefix == 0x66) operand16 = true;
     if (prefix == 0x67) address32 = true;
     if (prefix >= 0x40 && prefix <= 0x4F) {
