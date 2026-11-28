@@ -74,6 +74,26 @@ bool LoadMetadata(Context& context, const uint8_t* data, uint32_t size) {
   return true;
 }
 
+void ResolveTarget(Context& context) {
+  if (context.target[0] == 0 || context.target[0] == L'\\' ||
+      (context.target[0] != 0 && context.target[1] == L':'))
+    return;
+  wchar_t module[MAX_PATH];
+  GetModuleFileNameW(0, module, MAX_PATH);
+  int end = 0;
+  while (module[end] && end < MAX_PATH) ++end;
+  while (end > 0 && module[end - 1] != L'\\' && module[end - 1] != L'/') --end;
+
+  wchar_t resolved[MAX_PATH];
+  int n = 0;
+  for (int i = 0; i < end && n < MAX_PATH - 1; ++i) resolved[n++] = module[i];
+  if (n > 0 && resolved[n - 1] != L'\\' && n < MAX_PATH - 1) resolved[n++] = L'\\';
+  for (int i = 0; context.target[i] && n < MAX_PATH - 1; ++i) resolved[n++] = context.target[i];
+  resolved[n] = 0;
+  for (int i = 0; resolved[i]; ++i) context.target[i] = resolved[i];
+  context.target[n] = 0;
+}
+
 bool ReadFileAll(const wchar_t* path, uint8_t** data, uint32_t* size) {
   HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
   if (file == INVALID_HANDLE_VALUE) return false;
@@ -203,7 +223,7 @@ struct Builder {
 unsigned char* BuildDialog(unsigned char* buffer, unsigned int* size) {
   Builder builder{buffer};
   builder.Put32(0x008500C8UL);  // DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
-  builder.Put32(0);
+  builder.Put32(0x00000008UL);  // WS_EX_ACCEPTFILES
   builder.Put16(8);
   builder.Put16(0);
   builder.Put16(0);
@@ -231,6 +251,14 @@ INT_PTR CALLBACK DialogProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
     SetDlgItemTextW(window, 1001, context->title);
     SetDlgItemTextW(window, 1002, context->version);
     SetDlgItemTextW(window, 1004, context->targetPath);
+    DragAcceptFiles(window, TRUE);
+    return TRUE;
+  }
+  if (message == WM_DROPFILES) {
+    HDROP drop = reinterpret_cast<HDROP>(wparam);
+    wchar_t file[MAX_PATH];
+    if (DragQueryFileW(drop, 0, file, MAX_PATH)) SetDlgItemTextW(window, 1004, file);
+    DragFinish(drop);
     return TRUE;
   }
   if (message != WM_COMMAND) return FALSE;
@@ -279,8 +307,12 @@ INT_PTR CALLBACK DialogProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
       for (int j = 0; suffix[j]; ++j) output[i++] = suffix[j];
       output[i] = 0;
       if (RunApply(*context, target, output)) {
-        MoveFileExW(output, target, MOVEFILE_REPLACE_EXISTING);
-        MessageBoxW(window, L"Patch applied and verified.", L"xPatch", 0);
+        if (MoveFileExW(output, target, MOVEFILE_REPLACE_EXISTING)) {
+          MessageBoxW(window, L"Patch applied and verified.", L"xPatch", 0);
+        } else {
+          DeleteFileW(output);
+          MessageBoxW(window, L"Close the target file and try again.", L"xPatch failed", 0x00000010);
+        }
       } else {
         MessageBoxW(window, context->error, L"xPatch failed", 0x00000010);
       }
@@ -312,6 +344,7 @@ void Startup() {
     MessageBoxW(0, L"bad patch payload", L"xPatch", 0x10);
     ExitProcess(1);
   }
+  ResolveTarget(context);
 
   int argc = 0;
   wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
