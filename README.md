@@ -80,11 +80,13 @@ The old `"DIFF"` format from v1 is incompatible.
 
 ## How the diff works
 
-The old file is indexed every 8 bytes with a 64-byte rolling polynomial hash,
-capped at 4M entries for large files. The new file is scanned byte by byte.
-Candidate matches are checked byte for byte, extended backwards, then compared
-with the next position. Adjacent copies are coalesced. Insert runs of at least
-256 bytes are Huffman-compressed when that saves space; otherwise they stay raw.
+The old file is indexed every 4 bytes with a 16-byte rolling polynomial hash.
+The index is a flat chained table capped at 4M entries and 64 candidates per
+bucket, so zero-padded files do not degrade into long scans. The new file is
+scanned byte by byte. Candidate matches are checked byte for byte, extended
+backwards, then compared with the next position. Adjacent copies are coalesced.
+Insert runs of at least 256 bytes are Huffman-compressed when that saves space;
+otherwise they stay raw.
 
 ## Executable-aware modes
 
@@ -98,18 +100,19 @@ them back after patching, so moving a caller past an unchanged target no longer
 breaks the match. `apply --reloc` is selected automatically by a flag in the
 patch header, but passing `--reloc` explicitly is harmless.
 
-`xpatch diff --anchored` stores a 16-byte context signature with each COPY.
+`xpatch diff --anchored` stores a 32-byte context signature with each COPY.
 Strict apply checks the signature at the declared offset. `apply --fuzzy` skips
-the old-file hash and searches the supplied file for each signature, so a
-locally tweaked or slightly shifted base can still be patched. An ambiguous
-signature is rejected.
+the old-file hash and searches the supplied file for each signature, choosing
+the match closest to the declared offset. Only equidistant ties are rejected.
 
 `apply --undo-out rollback.patch` builds a reverse patch locally while applying.
 It costs CPU and 8 bytes of RAM per byte of the old file, but no extra download.
 
-`xpatch pack patch update.exe` appends the patch to `xpatch_stub`, a standalone
-applier that prompts for the old file and output path. The result is one file a
-user can run without installing the CLI.
+`xpatch pack patch update.exe` embeds the patch and a shared runtime as an
+`RT_RCDATA` resource inside `xpatch_gui.exe`, a CRT-free Windows updater with a
+dialog for target path, Browse, backup and one-click patching. It also accepts
+`--cli <old> <out>` for headless use. Packing rejects `--reloc` and `--anchored`
+patches because the updater only handles plain patches.
 
 ## Embedding
 
@@ -133,25 +136,26 @@ picking flags in CI.
 - The diff aims for reasonable speed and patch size. For smaller patches use
   `zstd --patch-from`, `xdelta3`, `bsdiff` or HDiffPatch.
 - Files larger than `size_t` cannot be mapped on a given platform.
-- Relocation folding covers common x86-64 opcodes only. There is no ARM64, no
-  VEX or EVEX, and cross-module calls with different high address bits are left
-  alone. It is a compact subset, not a Courgette replacement.
-- Measured on two real builds of xpatch itself (136 KB to 147 KB), `--reloc`
-  produced a larger patch than plain diffing: 83,910 bytes against 71,048.
-  Converting relative operands to absolute addresses loses the case where both
-  caller and target move together and the relative displacement stays the same.
-  Do not enable `--reloc` expecting smaller patches until that is redesigned.
-- Fuzzy anchors need to be unique in the supplied file. Repetitive data such as
-  long runs of identical text can produce ambiguous matches and be rejected.
-  The pragmatic fix is a longer anchor or a second signature, neither of which
-  is implemented.
-- The packed stub links the C runtime statically, so it is around 290 KB on
-  Windows rather than the 15-30 KB a no-runtime stub could reach.
+- Relocation folding covers common x86-64 opcodes and skips VEX, EVEX and REX
+  prefixes, but there is no ARM64 and cross-module calls with different high
+  address bits are left alone. It is a compact subset, not a Courgette
+  replacement.
+- Measured on two real builds of xpatch itself (136 KB to 148 KB), `--reloc`
+  still produced a larger patch than plain diffing: 64,534 bytes against
+  60,038. Converting relative operands to absolute addresses loses the case
+  where both caller and target move together. Do not enable `--reloc` expecting
+  smaller patches until target-index folding replaces absolute addresses.
+- Fuzzy anchors choose the occurrence nearest the declared offset, so repeated
+  prologues no longer make an otherwise good patch fail. Only exact-distance
+  ties are rejected.
+- The GUI stub itself is about 12 KB and CRT-free, but the packed updater is
+  about 257 KB because it carries the shared runtime in the resource. That
+  runtime is extracted to `%TEMP%` while applying.
 - Undo generation allocates 8 bytes per old byte while applying.
 
 ## Tests
 
-There are 19 tests covering varints, header endianness, bounded reads, Huffman
+There are 31 tests covering varints, header endianness, bounded reads, Huffman
 round trips and corruption, empty and tiny files, insertions, deletions, shifted
 content, 25 seeded random-edit round trips, a 1 MB localized change, wrong-old
 rejection and corrupt patch rejection. `python verify.py` runs a 5 MB end-to-end
