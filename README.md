@@ -111,6 +111,18 @@ It costs CPU and 8 bytes of RAM per byte of the old file, but no extra download.
 applier that prompts for the old file and output path. The result is one file a
 user can run without installing the CLI.
 
+## Embedding
+
+`include/xPatch/libxpatch.h` is a C ABI over the C++ core. `xpatch_diff`,
+`xpatch_apply` and their `_with` variants work on memory buffers and return 0
+or -1. Outputs are released with `xpatch_free`, and `xpatch_last_error` returns
+the error text for the calling thread. Link the static `libxpatch` plus a C++
+runtime, then wrap those functions from C#, Python or Rust.
+
+`xpatch bench <old> <new>` prints patch size, percentage of the new file and
+elapsed time for plain, reloc and anchored modes on the same pair. Run it before
+picking flags in CI.
+
 ## Limits
 
 - FNV-1a 64 catches accidental corruption. It is not a cryptographic MAC, so
