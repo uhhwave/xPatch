@@ -6,8 +6,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <ostream>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -54,7 +54,8 @@ class DiffEngine {
  public:
   struct Options {
     size_t maxIndexEntries = 4'000'000;
-    size_t indexStride = 8;
+    size_t indexStride = 4;
+    size_t maxCandidates = 64;
     size_t minCompressSize = 256;
     bool anchored = false;
     size_t anchorSize = kAnchorSize;
@@ -95,30 +96,52 @@ class DiffEngine {
     size_t length = 0;
   };
 
+  static constexpr size_t kNoEntry = std::numeric_limits<size_t>::max();
+
   Bytes old_;
   Options options_;
-  std::unordered_map<uint64_t, std::vector<size_t>> index_;
+  std::vector<size_t> buckets_;
+  std::vector<size_t> next_;
+  std::vector<size_t> offsets_;
 
   void BuildIndex() {
     if (old_.size() < kWindow) return;
     size_t stride = std::max<size_t>(1, options_.indexStride);
     if (old_.size() / stride > options_.maxIndexEntries)
       stride = old_.size() / std::max<size_t>(1, options_.maxIndexEntries);
-    stride = std::min<size_t>(stride, kWindow / 2);
+    stride = std::min<size_t>(stride, std::max<size_t>(1, kWindow / 2));
 
-    index_.reserve(static_cast<size_t>(std::min<uint64_t>(old_.size() / stride, options_.maxIndexEntries)));
-    for (size_t i = 0; i + kWindow <= old_.size(); i += stride) {
-      index_[RollingHash::HashSpan(old_.subspan(i, kWindow))].push_back(i);
+    const size_t capacity = std::min<size_t>((old_.size() - kWindow) / stride + 1, options_.maxIndexEntries);
+    size_t tableSize = 1;
+    while (tableSize < capacity * 2) tableSize <<= 1;
+    buckets_.assign(tableSize, kNoEntry);
+    next_.resize(capacity);
+    offsets_.resize(capacity);
+
+    size_t count = 0;
+    for (size_t i = 0; i + kWindow <= old_.size() && count < capacity; i += stride) {
+      const size_t bucket = static_cast<size_t>(RollingHash::HashSpan(old_.subspan(i, kWindow))) & (tableSize - 1);
+      next_[count] = buckets_[bucket];
+      buckets_[bucket] = count;
+      offsets_[count] = i;
+      ++count;
     }
+    next_.resize(count);
+    offsets_.resize(count);
   }
 
   Match FindBest(Bytes newData, size_t newPos, size_t minNewPos) const {
     Match best;
-    if (newPos + kWindow > newData.size()) return best;
-    auto it = index_.find(RollingHash::HashSpan(newData.subspan(newPos, kWindow)));
-    if (it == index_.end()) return best;
+    if (newPos + kWindow > newData.size() || buckets_.empty()) return best;
+    const size_t bucket = static_cast<size_t>(RollingHash::HashSpan(newData.subspan(newPos, kWindow))) &
+                          (buckets_.size() - 1);
+    size_t entry = buckets_[bucket];
+    size_t checked = 0;
 
-    for (size_t oldOffset : it->second) {
+    while (entry != kNoEntry && checked < options_.maxCandidates) {
+      const size_t oldOffset = offsets_[entry];
+      entry = next_[entry];
+      ++checked;
       size_t forward = 0;
       while (oldOffset + forward < old_.size() && newPos + forward < newData.size() &&
              old_[oldOffset + forward] == newData[newPos + forward]) {
