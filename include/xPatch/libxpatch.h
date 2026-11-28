@@ -1,0 +1,38 @@
+#ifndef LIBXPATCH_H
+#define LIBXPATCH_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct XPatchOptions {
+  int reloc;     /* fold x86-64 relative operands */
+  int anchored;  /* emit context signatures with COPY ops */
+  int fuzzy;     /* relocate COPY ops by signature at apply time */
+} XPatchOptions;
+
+/* All functions return 0 on success and -1 on failure.
+   Output buffers are allocated with xpatch's allocator and must be released
+   with xpatch_free(). Error text lives in thread-local storage and stays valid
+   until the next xpatch call on the same thread. */
+int xpatch_diff(const uint8_t* oldData, size_t oldSize, const uint8_t* newData, size_t newSize,
+                uint8_t** outPatch, size_t* outSize);
+int xpatch_diff_with(const uint8_t* oldData, size_t oldSize, const uint8_t* newData, size_t newSize,
+                     const XPatchOptions* options, uint8_t** outPatch, size_t* outSize);
+int xpatch_apply(const uint8_t* oldData, size_t oldSize, const uint8_t* patch, size_t patchSize,
+                 uint8_t** outNew, size_t* outSize);
+int xpatch_apply_with(const uint8_t* oldData, size_t oldSize, const uint8_t* patch, size_t patchSize,
+                      const XPatchOptions* options, uint8_t** outNew, size_t* outSize);
+
+void xpatch_free(void* buffer);
+const char* xpatch_last_error(void);
+uint32_t xpatch_version(void);  /* encoded as (major << 16) | minor */
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

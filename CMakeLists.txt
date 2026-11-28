@@ -20,6 +20,10 @@ target_include_directories(xpatch_core INTERFACE
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)
 
+add_library(xpatch_c STATIC src/libxpatch.cpp)
+target_link_libraries(xpatch_c PUBLIC xpatch_core)
+set_target_properties(xpatch_c PROPERTIES OUTPUT_NAME xpatch)
+
 add_executable(xpatch src/main.cpp)
 target_link_libraries(xpatch PRIVATE xpatch_core)
 
@@ -42,7 +46,8 @@ if(XPATCH_SANITIZERS AND NOT MSVC)
 endif()
 
 include(GNUInstallDirs)
-install(TARGETS xpatch xpatch_stub RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS xpatch xpatch_stub xpatch_c RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+                      ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
 if(XPATCH_BUILD_TESTS)
