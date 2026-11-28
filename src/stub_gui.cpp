@@ -33,6 +33,9 @@ struct Context {
   wchar_t error[256];
 };
 
+Context g_context;
+alignas(4) unsigned char g_template[2048];
+
 void Copy(void* destination, const void* source, uint32_t size) {
   unsigned char* d = static_cast<unsigned char*>(destination);
   const unsigned char* s = static_cast<const unsigned char*>(source);
@@ -244,7 +247,7 @@ INT_PTR CALLBACK DialogProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
     dialog.lpstrFile = selected;
     dialog.nMaxFile = MAX_PATH;
     dialog.lpstrFilter = L"Executables\0*.exe;*.dll\0All files\0*.*\0\0";
-    dialog.Flags = 0x00000001;  // OFN_FILEMUSTEXIST
+    dialog.Flags = 0x00001000;  // OFN_FILEMUSTEXIST
     if (GetOpenFileNameW(&dialog)) SetDlgItemTextW(window, 1004, selected);
     return TRUE;
   }
@@ -294,13 +297,7 @@ bool RunCli(Context& context, int argc, wchar_t** argv) {
 }
 
 void Startup() {
-  Context context;
-  for (int i = 0; i < 128; ++i) context.title[i] = 0;
-  for (int i = 0; i < 64; ++i) context.version[i] = 0;
-  for (int i = 0; i < MAX_PATH; ++i) context.target[i] = 0;
-  for (int i = 0; i < MAX_PATH; ++i) context.targetPath[i] = 0;
-  for (int i = 0; i < MAX_PATH; ++i) context.dllPath[i] = 0;
-  for (int i = 0; i < 256; ++i) context.error[i] = 0;
+  Context& context = g_context;
 
   HMODULE module = GetModuleHandleW(0);
   HRSRC resource = FindResourceW(module, L"XPATCH_PAYLOAD", reinterpret_cast<LPCWSTR>(RT_RCDATA));
@@ -330,17 +327,14 @@ void Startup() {
   }
   context.targetPath[length] = 0;
 
-  unsigned char templateBuffer[2048];
   unsigned int templateSize = 0;
-  BuildDialog(templateBuffer, &templateSize);
-  DialogBoxIndirectParamW(module, reinterpret_cast<DLGTEMPLATE*>(templateBuffer), 0, DialogProc,
+  BuildDialog(g_template, &templateSize);
+  DialogBoxIndirectParamW(module, reinterpret_cast<DLGTEMPLATE*>(g_template), 0, DialogProc,
                           reinterpret_cast<LPARAM>(&context));
   ExitProcess(0);
 }
 
 }  // namespace
-
-extern "C" void __chkstk() {}
 
 extern "C" void WinMainCRTStartup() { Startup(); }
 

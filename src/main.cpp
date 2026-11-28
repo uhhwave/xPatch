@@ -114,10 +114,34 @@ std::vector<uint8_t> ReadAllBytes(const std::filesystem::path& path, const char*
   return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
 }
 
+bool PackCompatible(Bytes patch) {
+  Reader reader(patch);
+  const PatchHeader header = ReadHeader(reader);
+  if (header.flags != 0) return false;
+  for (;;) {
+    const uint8_t op = reader.Byte();
+    if (op == static_cast<uint8_t>(OpCode::End)) break;
+    if (op == static_cast<uint8_t>(OpCode::Copy)) {
+      reader.VarInt();
+      reader.VarInt();
+    } else if (op == static_cast<uint8_t>(OpCode::InsertRaw)) {
+      reader.Take(static_cast<size_t>(reader.VarInt()));
+    } else if (op == static_cast<uint8_t>(OpCode::InsertCompressed)) {
+      reader.Take(static_cast<size_t>(reader.VarInt()));
+      reader.Take(static_cast<size_t>(reader.VarInt()));
+    } else {
+      return false;
+    }
+  }
+  return reader.Remaining() == 0;
+}
+
 void RunPack(const char* selfPath, const char* patchPath, const char* outPath, const std::string& title,
              const std::string& version, const std::string& target) {
   const std::filesystem::path directory = std::filesystem::path(selfPath).parent_path();
   const std::vector<uint8_t> patchBytes = ReadAllBytes(patchPath, "patch");
+  if (!PackCompatible(patchBytes))
+    throw std::runtime_error("packed updaters only support plain patches; regenerate without --reloc or --anchored");
 
 #ifdef _WIN32
   const std::filesystem::path stubPath = directory / "xpatch_gui.exe";
