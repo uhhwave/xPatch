@@ -130,11 +130,10 @@ class DiffEngine {
     offsets_.resize(count);
   }
 
-  Match FindBest(Bytes newData, size_t newPos, size_t minNewPos) const {
+  Match FindBest(Bytes newData, size_t newPos, size_t minNewPos, uint64_t hash) const {
     Match best;
     if (newPos + kWindow > newData.size() || buckets_.empty()) return best;
-    const size_t bucket = static_cast<size_t>(RollingHash::HashSpan(newData.subspan(newPos, kWindow))) &
-                          (buckets_.size() - 1);
+    const size_t bucket = static_cast<size_t>(hash) & (buckets_.size() - 1);
     size_t entry = buckets_[bucket];
     size_t checked = 0;
 
@@ -197,10 +196,12 @@ class DiffEngine {
     if (newData.size() >= kWindow) rolling.Hash(newData.subspan(0, kWindow));
 
     while (newPos <= scanEnd) {
-      Match best = FindBest(newData, newPos, emitted);
+      Match best = FindBest(newData, newPos, emitted, rolling.Current());
       if (best.length >= kMinMatch && newPos + 1 <= scanEnd) {
         // Lazy matching: a one-byte delay that finds a much longer match wins.
-        Match next = FindBest(newData, newPos + 1, emitted);
+        RollingHash lookahead = rolling;
+        lookahead.Roll(newData[newPos], newData[newPos + kWindow]);
+        Match next = FindBest(newData, newPos + 1, emitted, lookahead.Current());
         if (next.length > best.length + 1) best = {};
       }
 

@@ -24,8 +24,8 @@ using Bytes = std::span<const uint8_t>;
 inline constexpr std::array<uint8_t, 4> kMagic{'x', 'P', 'C', 'H'};
 inline constexpr uint16_t kVersion = 2;
 inline constexpr size_t kHeaderSize = 40;
-inline constexpr uint32_t kWindow = 16;
-inline constexpr uint32_t kMinMatch = 16;
+inline constexpr uint32_t kWindow = 12;
+inline constexpr uint32_t kMinMatch = 10;
 inline constexpr uint8_t kFlagReloc = 0x01;  // code displacements folded into absolute targets
 inline constexpr size_t kAnchorSize = 32;
 
