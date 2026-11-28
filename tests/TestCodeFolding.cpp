@@ -60,6 +60,13 @@ TEST(CodeFoldingTest, FoldsDirectAndRipRelativeDisplacements) {
   EXPECT_EQ(folded, original);
 }
 
+TEST(CodeFoldingTest, Vex2ZeroUpperKeepsAlignment) {
+  const uint8_t code[] = {0xC5, 0xF8, 0x77, 0x90, 0x48, 0x8B, 0x05, 0, 0, 0, 0, 0xC3};
+  const detail::Decoded decoded = detail::Decode(code, sizeof(code));
+  EXPECT_EQ(decoded.length, 3u);
+  EXPECT_EQ(decoded.rel32Offset, -1);
+}
+
 TEST(CodeFoldingTest, NonExecutableBytesAreUntouched) {
   const std::vector<uint8_t> plain(64, 0xAB);
   EXPECT_EQ(CanonicalizeCode(plain), plain);

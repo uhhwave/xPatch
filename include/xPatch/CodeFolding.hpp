@@ -53,6 +53,7 @@ inline Decoded Decode(const uint8_t* p, size_t available) {
   bool address32 = false;
   bool rexW = false;
   bool rexB = false;
+  bool vex0F = false;
 
   auto byte = [&]() -> uint8_t {
     if (i >= available || i >= 15) return 0;
@@ -61,21 +62,24 @@ inline Decoded Decode(const uint8_t* p, size_t available) {
 
   while (i < available && i < 15) {
     const uint8_t prefix = p[i];
-    if (prefix == 0xC5) {  // VEX2: two prefix bytes, then opcode
+    if (prefix == 0xC5) {  // VEX2 always uses the 0F opcode map
       if (i + 2 > available || i + 2 > 15) return result;
       rexB = false;
+      vex0F = true;
       i += 2;
       break;
     }
-    if (prefix == 0xC4) {  // VEX3: three prefix bytes, then opcode
+    if (prefix == 0xC4) {  // VEX3: map is the low five bits of byte 2
       if (i + 3 > available || i + 3 > 15) return result;
-      rexB = (p[i + 2] & 0x04) != 0;
+      rexB = (p[i + 1] & 0x04) != 0;
+      vex0F = (p[i + 1] & 0x1F) == 1;
       i += 3;
       break;
     }
-    if (prefix == 0x62) {  // EVEX: four prefix bytes, then opcode
+    if (prefix == 0x62) {  // EVEX uses the 0F or 0F38/3A maps
       if (i + 4 > available || i + 4 > 15) return result;
-      rexB = (p[i + 3] & 0x04) != 0;
+      rexB = (p[i + 2] & 0x04) != 0;
+      vex0F = true;
       i += 4;
       break;
     }
@@ -95,15 +99,18 @@ inline Decoded Decode(const uint8_t* p, size_t available) {
   size_t immediate = 0;
   bool relative32 = false;
 
-  if (op == 0x0F) {
-    const uint8_t op2 = byte();
+  if (vex0F || op == 0x0F) {
+    const uint8_t op2 = vex0F ? op : byte();
     if (op2 >= 0x80 && op2 <= 0x8F) {
       relative32 = true;
     } else if (op2 == 0x38 || op2 == 0x3A) {
       byte();
       hasModrm = true;
       if (op2 == 0x3A) immediate = 1;
-    } else if (!NoModrm0F(op2)) {
+    } else if (op2 == 0xC2 || op2 == 0xC4 || op2 == 0xC5 || op2 == 0xC6) {
+      hasModrm = true;
+      immediate = 1;
+    } else if (!NoModrm0F(op2) && op2 != 0x77) {
       hasModrm = true;
     }
   } else if (op == 0xE8 || op == 0xE9) {
