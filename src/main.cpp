@@ -10,6 +10,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <streambuf>
 #include <vector>
 
 #include "xPatch/DiffEngine.hpp"
@@ -33,6 +34,7 @@ void Usage(std::ostream& out) {
       << "  xpatch pack  <patch> <out.exe>      make a self-extracting updater\n"
       << "               [--title T] [--version V] [--target FILE]\n"
       << "  xpatch bench <old> <new>            compare patch sizes and timings\n"
+      << "  xpatch verify <old> <patch>         check a patch without writing output\n"
       << "  xpatch --help | --version\n";
 }
 
@@ -197,6 +199,28 @@ void RunPack(const char* selfPath, const char* patchPath, const char* outPath, c
                                std::filesystem::perm_options::add);
 #endif
   std::cerr << "self-extracting patch written: " << outPath << '\n';
+}
+
+class DiscardStream : public std::ostream {
+  struct Buffer : std::streambuf {
+    int overflow(int character) override { return character; }
+  };
+  Buffer buffer_;
+
+ public:
+  DiscardStream() : std::ostream(&buffer_) {}
+};
+
+void RunVerify(const char* oldPath, const char* patchPath) {
+  MappedFile oldFile(oldPath);
+  MappedFile patchFile(patchPath);
+  const PatchHeader header = ReadPatchHeader(patchFile.View());
+  DiscardStream discard;
+  if ((header.flags & kFlagReloc) != 0)
+    ApplyRelocPatch(oldFile.View(), patchFile.View(), discard);
+  else
+    PatchApplier::Apply(oldFile.View(), patchFile.View(), discard);
+  std::cout << "patch verified\n";
 }
 
 const char* FormatName(BinaryFormat format) {
@@ -399,6 +423,14 @@ int main(int argc, char* argv[]) {
         return 1;
       }
       RunBench(argv[2], argv[3]);
+      return 0;
+    }
+    if (command == "verify") {
+      if (argc != 4) {
+        Usage(std::cerr);
+        return 1;
+      }
+      RunVerify(argv[2], argv[3]);
       return 0;
     }
 
