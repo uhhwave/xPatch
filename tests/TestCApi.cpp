@@ -41,4 +41,4 @@ TEST(CApiTest, WrongOldFileIsRejected) {
   xpatch_free(patch);
 }
 
-TEST(CApiTest, VersionIsEncoded) { EXPECT_EQ(xpatch_version(), 0x00020000u); }
+TEST(CApiTest, VersionIsEncoded) { EXPECT_EQ(xpatch_version(), 0x00030000u); }

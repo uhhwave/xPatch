@@ -22,10 +22,10 @@ namespace xpatch {
 using Bytes = std::span<const uint8_t>;
 
 inline constexpr std::array<uint8_t, 4> kMagic{'x', 'P', 'C', 'H'};
-inline constexpr uint16_t kVersion = 2;
+inline constexpr uint16_t kVersion = 3;
 inline constexpr size_t kHeaderSize = 40;
 inline constexpr uint32_t kWindow = 12;
-inline constexpr uint32_t kMinMatch = 10;
+inline constexpr uint32_t kMinMatch = 8;
 inline constexpr uint8_t kFlagReloc = 0x01;  // code displacements folded into absolute targets
 inline constexpr size_t kAnchorSize = 32;
 
@@ -65,6 +65,14 @@ inline void StoreU16(uint8_t* p, uint16_t v) {
 inline void StoreU64(uint8_t* p, uint64_t v) {
   if (!kLittleEndian) v = std::byteswap(v);
   std::memcpy(p, &v, sizeof(v));
+}
+
+inline uint64_t EncodeZigZag(int64_t value) {
+  return (static_cast<uint64_t>(value) << 1) ^ static_cast<uint64_t>(value >> 63);
+}
+
+inline int64_t DecodeZigZag(uint64_t value) {
+  return static_cast<int64_t>(value >> 1) ^ -static_cast<int64_t>(value & 1);
 }
 
 inline uint64_t CheckedAdd(uint64_t a, uint64_t b) {

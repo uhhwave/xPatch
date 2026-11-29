@@ -103,4 +103,4 @@ extern "C" void xpatch_free(void* buffer) { std::free(buffer); }
 
 extern "C" const char* xpatch_last_error(void) { return lastError.c_str(); }
 
-extern "C" uint32_t xpatch_version(void) { return static_cast<uint32_t>(2u << 16); }
+extern "C" uint32_t xpatch_version(void) { return static_cast<uint32_t>(3u << 16); }

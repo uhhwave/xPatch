@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <ostream>
 #include <utility>
@@ -76,7 +77,8 @@ class DiffEngine {
 
   void CreatePatch(Bytes newData, std::ostream& out, const PatchHeader& header) const {
     WriteHeader(out, header);
-    for (const Op& op : MakeOps(newData)) WriteOp(out, op);
+    uint64_t previousOffset = 0;
+    for (const Op& op : MakeOps(newData)) WriteOp(out, op, previousOffset);
     out.put(static_cast<char>(OpCode::End));
   }
 
@@ -141,11 +143,12 @@ class DiffEngine {
       const size_t oldOffset = offsets_[entry];
       entry = next_[entry];
       ++checked;
+      const size_t available = std::min(old_.size() - oldOffset, newData.size() - newPos);
+      const uint8_t* oldBytes = old_.data() + oldOffset;
+      const uint8_t* newBytes = newData.data() + newPos;
       size_t forward = 0;
-      while (oldOffset + forward < old_.size() && newPos + forward < newData.size() &&
-             old_[oldOffset + forward] == newData[newPos + forward]) {
-        ++forward;
-      }
+      while (forward + 8 <= available && std::memcmp(oldBytes + forward, newBytes + forward, 8) == 0) forward += 8;
+      while (forward < available && oldBytes[forward] == newBytes[forward]) ++forward;
       if (forward < kMinMatch) continue;
 
       size_t backward = 0;
@@ -232,19 +235,21 @@ class DiffEngine {
     return ops;
   }
 
-  static void WriteOp(std::ostream& out, const Op& op) {
+  static void WriteOp(std::ostream& out, const Op& op, uint64_t& previousOffset) {
     out.put(static_cast<char>(op.code));
     switch (op.code) {
       case OpCode::Copy:
-        WriteVarInt(out, op.offset);
+        WriteVarInt(out, EncodeZigZag(static_cast<int64_t>(op.offset) - static_cast<int64_t>(previousOffset)));
         WriteVarInt(out, op.length);
+        previousOffset = op.offset;
         break;
       case OpCode::CopyAnchored:
         WriteVarInt(out, op.anchor.size());
         if (!op.anchor.empty())
           out.write(reinterpret_cast<const char*>(op.anchor.data()), static_cast<std::streamsize>(op.anchor.size()));
-        WriteVarInt(out, op.offset);
+        WriteVarInt(out, EncodeZigZag(static_cast<int64_t>(op.offset) - static_cast<int64_t>(previousOffset)));
         WriteVarInt(out, op.length);
+        previousOffset = op.offset;
         break;
       case OpCode::InsertRaw:
         WriteVarInt(out, op.length);

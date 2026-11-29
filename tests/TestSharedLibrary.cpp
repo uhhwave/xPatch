@@ -59,7 +59,7 @@ TEST(SharedLibraryTest, RoundTripThroughDynamicLoad) {
   ASSERT_NE(apply, nullptr);
   ASSERT_NE(freeBuffer, nullptr);
   ASSERT_NE(version, nullptr);
-  EXPECT_EQ(version(), 0x00020000u);
+  EXPECT_EQ(version(), 0x00030000u);
 
   std::vector<uint8_t> oldData(1024);
   for (size_t i = 0; i < oldData.size(); ++i) oldData[i] = static_cast<uint8_t>(i * 31);

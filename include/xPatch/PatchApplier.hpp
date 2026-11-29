@@ -39,13 +39,14 @@ class PatchApplier {
     if (options.undoOut != nullptr) undoSource.assign(oldData.size(), std::numeric_limits<uint64_t>::max());
     Hasher64 newHash;
     uint64_t produced = 0;
+    uint64_t previousOffset = 0;
 
     for (;;) {
       const uint8_t code = reader.Byte();
       if (code == static_cast<uint8_t>(OpCode::End)) break;
 
       if (code == static_cast<uint8_t>(OpCode::Copy)) {
-        const uint64_t offset = reader.VarInt();
+        const uint64_t offset = ReadOffset(reader, previousOffset);
         const uint64_t length = reader.VarInt();
         if (offset > oldData.size() || length > oldData.size() - offset)
           throw PatchError("copy instruction out of bounds");
@@ -58,7 +59,7 @@ class PatchApplier {
         const uint64_t anchorLength = reader.VarInt();
         RequireSize(anchorLength);
         const Bytes anchor = reader.Take(static_cast<size_t>(anchorLength));
-        const uint64_t declaredOffset = reader.VarInt();
+        const uint64_t declaredOffset = ReadOffset(reader, previousOffset);
         const uint64_t length = reader.VarInt();
         uint64_t offset = declaredOffset;
         if (options.fuzzy) {
@@ -103,6 +104,7 @@ class PatchApplier {
     if (reader.Remaining() != 0) throw PatchError("trailing data after patch");
 
     if (options.undoOut != nullptr) {
+      uint64_t previousUndoOffset = 0;
       size_t position = 0;
       while (position < oldData.size()) {
         size_t end = position + 1;
@@ -112,7 +114,7 @@ class PatchApplier {
         } else {
           const uint64_t source = undoSource[position];
           while (end < oldData.size() && undoSource[end] == source + (end - position)) ++end;
-          WriteUndoCopy(undoOps, source, end - position);
+          WriteUndoCopy(undoOps, source, end - position, previousUndoOffset);
         }
         position = end;
       }
@@ -130,6 +132,17 @@ class PatchApplier {
   }
 
  private:
+  static uint64_t ReadOffset(Reader& reader, uint64_t& previous) {
+    const int64_t delta = DecodeZigZag(reader.VarInt());
+    if (delta < 0) {
+      const uint64_t magnitude = static_cast<uint64_t>(-(delta + 1)) + 1;
+      if (magnitude > previous) throw PatchError("copy offset underflow");
+    }
+    const uint64_t offset = previous + static_cast<uint64_t>(delta);
+    previous = offset;
+    return offset;
+  }
+
   static void RecordUndo(std::vector<uint64_t>& source, uint64_t oldOffset, uint64_t newOffset, uint64_t length) {
     for (uint64_t i = 0; i < length; ++i) source[static_cast<size_t>(oldOffset + i)] = newOffset + i;
   }
@@ -141,10 +154,11 @@ class PatchApplier {
     out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
   }
 
-  static void WriteUndoCopy(std::ostream& out, uint64_t offset, uint64_t length) {
+  static void WriteUndoCopy(std::ostream& out, uint64_t offset, uint64_t length, uint64_t& previous) {
     out.put(static_cast<char>(OpCode::Copy));
-    WriteVarInt(out, offset);
+    WriteVarInt(out, EncodeZigZag(static_cast<int64_t>(offset) - static_cast<int64_t>(previous)));
     WriteVarInt(out, length);
+    previous = offset;
   }
 
   static uint64_t FindAnchor(Bytes oldData, Bytes anchor, uint64_t declaredOffset) {
