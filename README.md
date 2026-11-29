@@ -11,6 +11,8 @@ xpatch apply [--reloc] [--fuzzy] <old> <patch> <output> [--undo-out <file>]
 xpatch info  <patch>
 xpatch map   <old> <new>
 xpatch pack  <patch> <update.exe>
+xpatch bench <old> <new>
+xpatch verify <old> <patch>
 ```
 
 ## Design
@@ -60,7 +62,7 @@ The header is 40 bytes and every integer is little-endian:
 | Offset | Size | Field |
 |-------:|-----:|:------|
 | 0 | 4 | magic `"xPCH"` |
-| 4 | 2 | version (2) |
+| 4 | 2 | version (3) |
 | 6 | 1 | flags (reserved, must be 0) |
 | 7 | 1 | reserved (0) |
 | 8 | 8 | old size |
@@ -71,7 +73,7 @@ The header is 40 bytes and every integer is little-endian:
 Ops follow as LEB128 varints:
 
 - `0x00` end
-- `0x01` copy: `varint oldOffset`, `varint length`
+- `0x01` copy: `varint zigzagDeltaOffset`, `varint length`
 - `0x02` insert raw: `varint length`, `length` bytes
 - `0x03` insert compressed: `varint rawLength`, `varint compressedLength`,
   compressed bytes (canonical Huffman, 256-byte code-length table plus bitstream)
@@ -128,7 +130,12 @@ runtime, then wrap those functions from C#, Python or Rust.
 
 `xpatch bench <old> <new>` prints patch size, percentage of the new file and
 elapsed time for plain, reloc and anchored modes on the same pair. Run it before
-picking flags in CI.
+picking flags in CI. `xpatch verify <old> <patch>` runs the full verification
+path without writing an output file.
+
+`bindings/xpatch.py` wraps the shared library through `ctypes`. Point
+`XPATCH_LIBRARY` at the DLL or set the path in the constructor, then call
+`diff` and `apply` with Python `bytes`.
 
 ## Limits
 
@@ -145,8 +152,8 @@ picking flags in CI.
   address bits are left alone. It is a compact subset, not a Courgette
   replacement.
 - Measured on two real builds of xpatch itself (136 KB to 148 KB), `--reloc`
-  still produced a larger patch than plain diffing: 62,249 bytes against
-  58,491. Converting relative operands to absolute addresses loses the case
+  still produced a larger patch than plain diffing: 59,416 bytes against
+  56,057. Converting relative operands to absolute addresses loses the case
   where both caller and target move together. Do not enable `--reloc` expecting
   smaller patches until target-index folding replaces absolute addresses.
 - Fuzzy anchors choose the occurrence nearest the declared offset, so repeated
